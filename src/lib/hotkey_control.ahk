@@ -99,97 +99,132 @@ class HotkeyController {
         "OneClickPurchase", true
     )
 
-    ; 已激活热键映射表
+    ; 持久化 HotIf 上下文。注销热键时必须使用同一个函数对象。
+    static WindowContext := (*) => WinActive("ahk_exe Arknights.exe")
+    static CombatContext := (*) => WinActive("ahk_exe Arknights.exe") && (!Config.IsSafeCombatHotkeysEnabled() || BattleSceneDetector.IsConfirmed())
+
+    ; 已激活热键注册记录：注册键名、动作名和 HotIf 上下文
     static ActiveHotkeys := Map()
+    static NextRegistrationId := 0
 
     ; 已激活启用/禁用热键快捷键
     static ActiveSwitchHotkey := ""
+    static ActiveSwitchContext := ""
 
     ; 启用热键
     static HotkeyOn(*) {
-        HotIfWinActive("ahk_exe Arknights.exe")
+        this.HotkeyOff()
         for keyVar, _ in Constants.KeyNames {
-            hotkeyValue := Config.GetHotkey(keyVar)
-            if (hotkeyValue != "" && this.ActionCallbacks.Has(keyVar)) {
-                callback := this.ActionCallbacks[keyVar]
-                if (keyVar == "ReleasePause" && !InStr(hotkeyValue, "Wheel")) {
-                    if (hotkeyValue ~= GameKeys.GetInterceptPattern()) {
-                        Hotkey(hotkeyValue " Up", callback, "On")
-                        HotkeyController.ActiveHotkeys.Set(hotkeyValue " Up", hotkeyValue " Up")
-                    }
-                    else {
-                        Hotkey("~" hotkeyValue " Up", callback, "On")
-                        HotkeyController.ActiveHotkeys.Set("~" hotkeyValue " Up", "~" hotkeyValue " Up")
-                    }
-                } else {
-                    if (hotkeyValue ~= GameKeys.GetInterceptPattern()) {
-                        Hotkey(hotkeyValue, callback, "On")
-                        HotkeyController.ActiveHotkeys.Set(hotkeyValue, hotkeyValue)
-                    }
-                    else {
-                        Hotkey("~" hotkeyValue, callback, "On")
-                        HotkeyController.ActiveHotkeys.Set("~" hotkeyValue, "~" hotkeyValue)
-                    }
-                }
-            }
+            this.EnableHotkey(keyVar)
         }
-        HotIf
     }
 
     ; 禁用热键
     static HotkeyOff(*) {
-        HotIfWinActive("ahk_exe Arknights.exe")
-        for _ , hotkeyValue in HotkeyController.ActiveHotkeys {
-            Hotkey(hotkeyValue, , "Off")
-        }
+        for _, registration in this.ActiveHotkeys
+            this.DisableRegistration(registration)
         HotkeyController.ActiveHotkeys := Map()
-        HotIf
     }
 
     ; 启用指定组的热键
     static EnableGroup(groupMap) {
-        HotIfWinActive("ahk_exe Arknights.exe")
         for keyVar, _ in groupMap {
-            hotkeyValue := Config.GetHotkey(keyVar)
-            if (hotkeyValue != "" && this.ActionCallbacks.Has(keyVar)) {
-                callback := this.ActionCallbacks[keyVar]
-                if (keyVar == "ReleasePause" && !InStr(hotkeyValue, "Wheel")) {
-                    if (hotkeyValue ~= GameKeys.GetInterceptPattern()) {
-                        Hotkey(hotkeyValue " Up", callback, "On")
-                        HotkeyController.ActiveHotkeys.Set(hotkeyValue " Up", hotkeyValue " Up")
-                    }
-                    else {
-                        Hotkey("~" hotkeyValue " Up", callback, "On")
-                        HotkeyController.ActiveHotkeys.Set("~" hotkeyValue " Up", "~" hotkeyValue " Up")
-                    }
-                } else {
-                    if (hotkeyValue ~= GameKeys.GetInterceptPattern()) {
-                        Hotkey(hotkeyValue, callback, "On")
-                        HotkeyController.ActiveHotkeys.Set(hotkeyValue, hotkeyValue)
-                    }
-                    else {
-                        Hotkey("~" hotkeyValue, callback, "On")
-                        HotkeyController.ActiveHotkeys.Set("~" hotkeyValue, "~" hotkeyValue)
-                    }
-                }
-            }
+            this.EnableHotkey(keyVar)
         }
-        HotIf
     }
 
     ; 禁用指定组的热键
     static DisableGroup(groupMap) {
-        HotIfWinActive("ahk_exe Arknights.exe")
-        for keyVar, _ in groupMap {
-            hotkeyValue := Config.GetHotkey(keyVar)
-            if (hotkeyValue != "") {
-                try Hotkey(hotkeyValue, , "Off")
-                try Hotkey("~" hotkeyValue, , "Off")
-                this.ActiveHotkeys.Delete(hotkeyValue)
-                this.ActiveHotkeys.Delete("~" hotkeyValue)
+        toDelete := []
+        for registrationId, registration in this.ActiveHotkeys {
+            if groupMap.Has(registration.keyVar) {
+                this.DisableRegistration(registration)
+                toDelete.Push(registrationId)
             }
         }
+        index := toDelete.Length
+        while (index >= 1) {
+            this.ActiveHotkeys.Delete(toDelete[index])
+            index--
+        }
+    }
+
+    ; 注册单个配置热键
+    static EnableHotkey(keyVar) {
+        if !this.ActionCallbacks.Has(keyVar)
+            return
+
+        hotkeyValue := Config.GetHotkey(keyVar)
+        if (hotkeyValue = "")
+            return
+
+        callback := this.GetCallback(keyVar, this.ActionCallbacks[keyVar])
+        registrationValue := hotkeyValue
+        if (keyVar == "ReleasePause" && !InStr(hotkeyValue, "Wheel"))
+            registrationValue .= " Up"
+
+        if !(hotkeyValue ~= GameKeys.GetInterceptPattern())
+            registrationValue := "~" registrationValue
+
+        context := this.GetContext(keyVar)
+        HotIf(context)
+        Hotkey(registrationValue, callback, "On")
         HotIf
+
+        this.NextRegistrationId++
+        this.ActiveHotkeys[this.NextRegistrationId] := {
+            keyVar: keyVar,
+            hotkey: registrationValue,
+            context: context
+        }
+    }
+
+    ; 动作包装器：HotIf 使用缓存，动作执行前再同步复核一帧。
+    static GetCallback(keyVar, callback) {
+        ; 该切换动作只修改 AFA 配置，不向游戏发送合成输入。
+        if (keyVar == "AutoBeginPauseSwitch")
+            return callback
+        return ObjBindMethod(this, "RunGuardedAction", callback)
+    }
+
+    static RunGuardedAction(callback, thisHotkey := "") {
+        ; A_TimeSinceThisHotkey 补入回调启动前的 HotIf、调度和 Critical 等待时间。
+        triggerDelay := (thisHotkey != "") ? Max(0, A_TimeSinceThisHotkey) : 0
+        guardStart := A_TickCount
+        safeCombat := Config.IsSafeCombatHotkeysEnabled()
+        if safeCombat {
+            try {
+                expectedHwnd := WinActive("ahk_exe Arknights.exe")
+                if !expectedHwnd
+                    return
+                if !BattleSceneDetector.ConfirmNow(expectedHwnd)
+                    return
+                if (WinActive("ahk_exe Arknights.exe") != expectedHwnd)
+                    return
+            } finally {
+                guardLatency := A_TickCount - guardStart
+                endToEndLatency := triggerDelay + guardLatency
+                BattleSceneDetector.RecordHotkeyLatency(guardLatency, endToEndLatency)
+            }
+        }
+        callback(thisHotkey)
+    }
+
+    ; 按动作类型选择 HotIf 上下文。
+    static GetContext(keyVar) {
+        if (keyVar == "AutoBeginPauseSwitch")
+            return this.WindowContext
+        return this.CombatContext
+    }
+
+    ; 使用注册时保存的函数对象注销热键。
+    static DisableRegistration(registration) {
+        try {
+            HotIf(registration.context)
+            Hotkey(registration.hotkey, , "Off")
+        } finally {
+            HotIf
+        }
     }
 
     ; 根据标签页启用对应热键组
@@ -230,24 +265,35 @@ class HotkeyController {
 
     ; 设置热键启用/禁用快捷键
     static SetSwitchKey() {
-        HotIfWinActive("ahk_exe Arknights.exe")
+        this.UnsetSwitchKey()
         switchKey := Config.GetCustom("SwitchHotkey")
         if (switchKey != "") {
+            HotIf(this.WindowContext)
             Hotkey(switchKey, this.SwitchHotkey, "On")
+            HotIf
             this.ActiveSwitchHotkey := switchKey
+            this.ActiveSwitchContext := this.WindowContext
         }
         if (switchKey == "") {
             A_TrayMenu.Rename("2&", "启用/禁用热键")
             return
         }
         A_TrayMenu.Rename("2&", "启用/禁用热键(" KeyBinder.VirtualNewkeyFormat(switchKey) ")")
-        HotIf
     }
     ; 解除设置热键启用/禁用快捷键
     static UnsetSwitchKey() {
         switchKey := this.ActiveSwitchHotkey
-        if (switchKey != "")
-            Hotkey(switchKey, this.SwitchHotkey, "Off")
+        context := this.ActiveSwitchContext
+        if (switchKey != "" && context != "") {
+            try {
+                HotIf(context)
+                Hotkey(switchKey, , "Off")
+            } finally {
+                HotIf
+            }
+        }
+        this.ActiveSwitchHotkey := ""
+        this.ActiveSwitchContext := ""
         A_TrayMenu.Rename("2&", "启用/禁用热键")
     }
 }

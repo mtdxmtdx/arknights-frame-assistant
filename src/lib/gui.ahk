@@ -13,6 +13,7 @@ class GuiManager {
     static GuiFrame := ""
     static ClickDelay := ""
     static SwitchHotkey := ""
+    static SafeCombatHotkeys := ""
     static IsModified := false
     static _InitialValues := Map()  ; 初始值快照，用于脏值对比
     static HintUnsaved := ""       ; "修改尚未保存或应用！"提示文字
@@ -55,6 +56,7 @@ class GuiManager {
     static LastActiveTab := "keyBind"  ; 最后选中的功能性标签页（排除"其他设置"）
     static FrameSkipLabels := Map()     ; 过帧标签控件（用于动态更新文本）
     static FrameSkipDelayKeys := ["FrameSkip16msDelay", "FrameSkip33msDelay", "FrameSkip166msDelay"]
+    static CustomTrackedKeys := ["SwitchHotkey", "ClickDelay", "SafeCombatHotkeys"]
     ; 具有对应 GUI 控件的 Important 设置；不直接遍历 Config.AllImportant，后者还包含内部字段
     static GuiImportantKeys := ["Frame", "AutoExit", "AutoOpenSettings", "ExitOnWindowClose", "DefaultStrongHoldProtocol", "AutoRunGame", "AutoStartWithGame", "GamePath", "UpdateChannel", "UpdateSource", "AutoUpdate", "UseGitHubToken", "GitHubToken", "AutoBeginPause"]
     
@@ -465,6 +467,17 @@ class GuiManager {
         this.CustomControls.Push(txtSwitchHotkey)
         this.CustomControls.Push(this.SwitchHotkey)
 
+        ; 战斗场景安全识别
+        this.SafeCombatHotkeys := this.MainGui.Add("Checkbox", "xs y+16 h24 vSafeCombatHotkeys", " 启用战斗场景安全识别")
+        this.SafeCombatHotkeys.OnEvent("Click", (*) => this.TrackChange("SafeCombatHotkeys"))
+        this.SafeCombatHotkeys.Value := Config.GetCustom("SafeCombatHotkeys")
+        hintSafeCombatHotkeys := this.MainGui.Add(
+            "Text",
+            "xs y+4 w530 c9c9c9c",
+            "仅在识别到战斗界面时执行游戏按键和点击；识别失败时热键不执行，默认关闭")
+        this.CustomControls.Push(this.SafeCombatHotkeys)
+        this.CustomControls.Push(hintSafeCombatHotkeys)
+
         ; 过帧档位1延迟
         txtFrameSkip1 := this.MainGui.Add("Text", "xs y+16 Section", "过帧档位1")
         editFrameSkip1 := this.MainGui.Add("Edit", "x+15 yp-2 w120 h21 vFrameSkip16msDelay Number", Config.GetCustom("FrameSkip16msDelay"))
@@ -747,11 +760,8 @@ class GuiManager {
             }
         }
         ; Custom 设置
-        try {
-            this._InitialValues["SwitchHotkey"] := this.MainGui["SwitchHotkey"].Value
-        }
-        try {
-            this._InitialValues["ClickDelay"] := this.MainGui["ClickDelay"].Value
+        for key in this.CustomTrackedKeys {
+            try this._InitialValues[key] := this.MainGui[key].Value
         }
         for key in this.FrameSkipDelayKeys {
             try {
@@ -781,13 +791,11 @@ class GuiManager {
                         return
                 }
             }
-            try {
-                if (this.MainGui["SwitchHotkey"].Value != this._InitialValues["SwitchHotkey"])
-                    return
-            }
-            try {
-                if (this.MainGui["ClickDelay"].Value != this._InitialValues["ClickDelay"])
-                    return
+            for key in this.CustomTrackedKeys {
+                try {
+                    if (this.MainGui[key].Value != this._InitialValues[key])
+                        return
+                }
             }
             for key in this.FrameSkipDelayKeys {
                 try {

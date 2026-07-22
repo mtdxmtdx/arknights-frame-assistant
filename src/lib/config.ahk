@@ -84,6 +84,7 @@ class Constants {
     static CustomNames := Map(
         "ClickDelay", "点击延迟",
         "SwitchHotkey", "启用/禁用热键",
+        "SafeCombatHotkeys", "战斗场景安全识别",
         "FrameSkip16msDelay", "前进16ms延迟",
         "FrameSkip33msDelay", "前进33ms延迟",
         "FrameSkip166msDelay", "前进166ms延迟"
@@ -166,6 +167,7 @@ class Config {
     static _DefaultCustom := Map(
         "ClickDelay", "50",
         "SwitchHotkey", "",
+        "SafeCombatHotkeys", "0",
         "FrameSkip16msDelay", "16",
         "FrameSkip33msDelay", "30",
         "FrameSkip166msDelay", "165"
@@ -243,6 +245,13 @@ class Config {
             }
         }
         return this._CustomSettings.Has(key) ? this._CustomSettings[key] : ""
+    }
+
+    ; 获取已加载的战斗场景安全识别开关，避免热路径重复读取 INI。
+    static IsSafeCombatHotkeysEnabled() {
+        if !this._IsLoaded
+            this.LoadFromIni()
+        return this._CustomSettings.Has("SafeCombatHotkeys") && (this._CustomSettings["SafeCombatHotkeys"] = "1")
     }
     
     ; 设置自定义设置
@@ -456,6 +465,11 @@ class Config {
         tempIniFile := ""
         Critical "On"
         try {
+            ; 先在临时 Map 中暂存本次修改，提交成功后再更新内存缓存。
+            ; 这样写入失败时，运行时读取到的配置不会与正式 INI 文件分叉。
+            stagedImportant := this._ImportantSettings.Clone()
+            stagedCustom := this._CustomSettings.Clone()
+
             requestedToken := settingsMap.HasProp("GitHubToken") ? settingsMap.GitHubToken : ""
             ; 解密失败时禁止用空值覆盖仍可能可恢复的原加密配置。
             if (this.TokenStorageStatus = "decrypt_failed" && requestedToken = "")
@@ -491,13 +505,13 @@ class Config {
             ; 保存重要设置
             for keyVar, _ in Constants.ImportantNames {
                 if settingsMap.HasProp(keyVar)
-                    this.SetImportant(keyVar, settingsMap.%keyVar%)
+                    stagedImportant[keyVar] := settingsMap.%keyVar%
             }
             for keyVar, _ in Constants.ImportantNames {
                 if (keyVar = "Frame155" || keyVar = "GitHubToken")
                     continue
-                if this._ImportantSettings.Has(keyVar) {
-                    IniWrite(this._ImportantSettings[keyVar], this.IniFile, "Main", keyVar)
+                if stagedImportant.Has(keyVar) {
+                    IniWrite(stagedImportant[keyVar], this.IniFile, "Main", keyVar)
                 }
             }
 
@@ -505,30 +519,32 @@ class Config {
                 IniWrite(tokenStorage.storedValue, this.IniFile, "Main", this.GITHUB_TOKEN_PROTECTED_KEY)
 
             ; Frame双写兼容：Frame155存文本值，Frame存旧版索引
-            if this._ImportantSettings.Has("Frame") {
-                frameText := this._ImportantSettings["Frame"]
+            if stagedImportant.Has("Frame") {
+                frameText := stagedImportant["Frame"]
                 frameIndex := Constants.FrameTextToOldIndex.Has(frameText) ? Constants.FrameTextToOldIndex[frameText] : "3"
                 IniWrite(frameText, this.IniFile, "Main", "Frame155")
                 IniWrite(frameIndex, this.IniFile, "Main", "Frame")
+                stagedImportant["Frame155"] := frameText
             }
 
             ; 保存自定义设置
             for keyVar, _ in Constants.CustomNames {
                 if (keyVar = "SwitchHotkey")
                     continue
-                if settingsMap.HasProp(keyVar) {
-                    this.SetCustom(keyVar, settingsMap.%keyVar%)
-                }
+                if settingsMap.HasProp(keyVar)
+                    stagedCustom[keyVar] := settingsMap.%keyVar%
             }
             for keyVar, _ in Constants.CustomNames {
-                if this._CustomSettings.Has(keyVar) {
-                    IniWrite(this._CustomSettings[keyVar], this.IniFile, "Custom", keyVar)
+                if stagedCustom.Has(keyVar) {
+                    IniWrite(stagedCustom[keyVar], this.IniFile, "Custom", keyVar)
                 }
             }
 
             this.IniFile := targetIniFile
             this._CommitIniTemp(tempIniFile, targetIniFile)
             tempIniFile := ""
+            this._ImportantSettings := stagedImportant
+            this._CustomSettings := stagedCustom
             return {success: true, message: ""}
         } catch Error as e {
             return {success: false, message: "配置文件写入失败：" e.Message}

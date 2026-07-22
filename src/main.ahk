@@ -62,6 +62,9 @@ if not A_IsAdmin
 ; 包含游戏按键注册表识别
 #Include ./lib/game_keys.ahk
 
+; 包含战斗场景安全识别
+#Include ./lib/battle_scene_detector.ahk
+
 ; 包含功能实现
 #Include ./lib/hotkey_actions.ahk
 
@@ -104,6 +107,7 @@ FileExtractor.EnsureExtracted()
 
 ; 初始化游戏按键识别（必须在 HotkeyOn 之前）
 GameKeys.Init()
+BattleSceneDetector.Start()
 
 HotkeyController.HotkeyOn()
 
